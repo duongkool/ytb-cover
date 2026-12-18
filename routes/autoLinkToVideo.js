@@ -2247,7 +2247,14 @@ async function renderStoryCard({
 // =========================================================
 
 router.post("/", async (req, res) => {
-  const { image, title, content, language, theme } = req.body || {};
+  const {
+    image,
+    title,
+    content,
+    language,
+    theme,
+    second = DEFAULT_SECONDS,
+  } = req.body || {};
 
   const normalizedTitle = typeof title === "string" ? normalizeText(title) : "";
 
@@ -2319,6 +2326,18 @@ router.post("/", async (req, res) => {
       success: false,
 
       error: "content is required",
+    });
+  }
+
+  const seconds =
+    typeof second === "number" || typeof second === "string"
+      ? Number(second)
+      : NaN;
+
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return res.status(400).json({
+      success: false,
+      error: "second must be a positive number",
     });
   }
 
@@ -2503,7 +2522,7 @@ router.post("/", async (req, res) => {
 
       tempDir,
 
-      seconds: DEFAULT_SECONDS,
+      seconds,
 
       languageType,
 

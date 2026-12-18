@@ -51,7 +51,10 @@ const LANGUAGE_MAP = {
   japan: "jp",
   japanese: "jp",
   ja: "jp",
+  "ja-jp": "jp",
   jp: "jp",
+  nhật: "jp",
+  nhat: "jp",
   korea: "kr",
   korean: "kr",
   ko: "kr",
@@ -63,6 +66,8 @@ const LANGUAGE_MAP = {
 };
 
 const TEMP_DIR = path.join(__dirname, "..", "temp", "story-style");
+const JP_FONT_FILENAME = "NotoSansJP-Bold.otf";
+const JP_FONT_FILE = path.join(__dirname, "..", "fonts", JP_FONT_FILENAME);
 
 let cachedSatori = null;
 const fontCache = new Map();
@@ -75,9 +80,18 @@ async function getSatori() {
   return cachedSatori;
 }
 
-function normalizeLanguage(language) {
-  if (typeof language !== "string") return null;
-  return LANGUAGE_MAP[language.trim().toLowerCase()] || null;
+function normalizeLanguage(language, sampleText) {
+  if (typeof language === "string") {
+    const key = language.trim().toLowerCase().replace(/_/g, "-");
+    if (Object.hasOwn(LANGUAGE_MAP, key)) return LANGUAGE_MAP[key];
+  }
+
+  // Noto Sans JP covers kana and Han characters when the language is omitted.
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(sampleText)) {
+    return "jp";
+  }
+
+  return null;
 }
 
 function normalizeHexColor(color, fallback) {
@@ -109,9 +123,9 @@ async function readFont(filename) {
 async function getFontsByLanguage(languageType) {
   let filename = "Arial Bold.ttf";
 
-  if (languageType === "jp" || languageType === "kr") {
+  if (languageType === "kr") {
     // Source hiện tại chưa có NotoSansKR; NotoSansJP là fallback gần nhất cho CJK.
-    filename = "NotoSansJP-Bold.otf";
+    filename = JP_FONT_FILENAME;
   } else if (languageType === "gr") {
     filename = "DejaVuSans-Bold.ttf";
   }
@@ -565,6 +579,114 @@ function image(src, width, height, style) {
   return element("img", style, undefined, { src, width, height, alt: "" });
 }
 
+function japaneseTextImage(data, { width, height }, shadow, spacing) {
+  if (!shadow) {
+    return image(`data:image/png;base64,${data.toString("base64")}`, width, height, spacing);
+  }
+
+  // Give the shadow room to blur without changing the text's layout dimensions.
+  const padding = 16;
+  const paddedWidth = width + padding * 2;
+  const paddedHeight = height + padding * 2;
+  const bodyShadow = shadow === BODY_TEXT_SHADOW;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${paddedWidth}" height="${paddedHeight}">
+    <filter id="shadow" x="0" y="0" width="${paddedWidth}" height="${paddedHeight}" filterUnits="userSpaceOnUse">
+      <feDropShadow in="SourceGraphic" dx="0" dy="2" stdDeviation="1.5" flood-opacity="${bodyShadow ? 0.85 : 0.75}" result="near"/>
+      <feDropShadow in="SourceGraphic" dx="0" dy="${bodyShadow ? 4 : 3}" stdDeviation="${bodyShadow ? 4 : 3}" flood-opacity="${bodyShadow ? 0.45 : 0.35}" result="far"/>
+      <feMerge><feMergeNode in="far"/><feMergeNode in="near"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <image x="${padding}" y="${padding}" width="${width}" height="${height}" filter="url(#shadow)" xlink:href="data:image/png;base64,${data.toString("base64")}"/>
+  </svg>`;
+
+  return image(
+    `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`,
+    paddedWidth,
+    paddedHeight,
+    {
+      marginTop: -padding,
+      marginBottom: -padding,
+      marginLeft: spacing.marginLeft - padding,
+      marginRight: spacing.marginRight - padding,
+    },
+  );
+}
+
+async function renderJapaneseText(node, inherited = {}) {
+  if (!node?.props) return node;
+
+  const { style = {}, children } = node.props;
+  const typography = {
+    fontSize: style.fontSize ?? inherited.fontSize,
+    color: style.color ?? inherited.color,
+    lineHeight: style.lineHeight ?? inherited.lineHeight,
+    textAlign: style.textAlign ?? inherited.textAlign,
+  };
+
+  if (typeof children === "string") {
+    const text = children.trim();
+    if (!text) return { ...node, props: { ...node.props, children: undefined } };
+
+    const { fontSize, color, lineHeight, textAlign } = typography;
+    const markup = text
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    const maxWidth = typeof style.maxWidth === "number" ? style.maxWidth : undefined;
+    const { data, info } = await sharp({
+      text: {
+        text: `<span foreground="${color}">${markup}</span>`,
+        font: `Noto Sans JP Bold ${fontSize}`,
+        fontfile: JP_FONT_FILE,
+        dpi: 72,
+        rgba: true,
+        width: maxWidth,
+        wrap: maxWidth ? "word-char" : "none",
+        align: textAlign === "center" ? "centre" : "left",
+      },
+    })
+      .png()
+      .toBuffer({ resolveWithObject: true });
+
+    const lineHeightPx = typeof lineHeight === "number"
+      ? fontSize * lineHeight
+      : parseFloat(lineHeight);
+    const spacing = style.whiteSpace === "pre"
+      ? {
+          marginLeft: (children.length - children.trimStart().length) * fontSize * 0.224,
+          marginRight: (children.length - children.trimEnd().length) * fontSize * 0.224,
+        }
+      : { marginLeft: 0, marginRight: 0 };
+
+    return {
+      ...node,
+      props: {
+        ...node.props,
+        style: {
+          minHeight: lineHeightPx || fontSize,
+          alignItems: "center",
+          ...style,
+          display: "flex",
+        },
+        children: japaneseTextImage(data, info, style.textShadow, spacing),
+      },
+    };
+  }
+
+  if (children === undefined) return node;
+
+  const renderedChildren = Array.isArray(children)
+    ? await Promise.all(children.map((child) => renderJapaneseText(child, typography)))
+    : await renderJapaneseText(children, typography);
+
+  return {
+    ...node,
+    props: {
+      ...node.props,
+      children: renderedChildren,
+    },
+  };
+}
+
 function renderLine(line, options) {
   const {
     lineIndex,
@@ -759,6 +881,7 @@ function createEditorialElement({
           position: "absolute",
           left: 72,
           right: 58,
+          maxWidth: EDITORIAL_LAYOUT_W - 72 - 58,
           bottom: 42,
           display: "flex",
           alignItems: "center",
@@ -993,7 +1116,7 @@ function createStandardElement(options) {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            maxWidth: "100%",
+            maxWidth: canvasWidth - 2 * (96 + 24 + 1),
             color: textColor,
             fontSize: layout.callFontSize,
             fontWeight: 700,
@@ -1022,9 +1145,13 @@ function createStandardElement(options) {
   );
 }
 
-async function renderImage({ elementTree, fonts, width, height, transparent }) {
+async function renderImage({ elementTree, languageType, width, height, transparent }) {
   const satori = await getSatori();
-  const svg = await satori(elementTree, { width, height, fonts });
+  const isJapanese = languageType === "jp";
+  // Match link-to-video by rasterizing Japanese text with Sharp's explicit fontfile.
+  const tree = isJapanese ? await renderJapaneseText(elementTree) : elementTree;
+  const fonts = isJapanese ? [] : await getFontsByLanguage(languageType);
+  const svg = await satori(tree, { width, height, fonts });
   const pipeline = sharp(Buffer.from(svg));
 
   if (transparent) {
@@ -1098,8 +1225,8 @@ router.post("/", async (req, res) => {
 
     const useEditorialLayout = isTruthy(requestedLayout);
     const isTransparent = isTruthy(transparent);
-    const languageType = normalizeLanguage(language);
-    const fonts = await getFontsByLanguage(languageType);
+    const labels = useEditorialLayout ? [name, footer] : [name, follow, call];
+    const languageType = normalizeLanguage(language, [content, ...labels].join(" "));
 
     if (useEditorialLayout) {
       const editorialBackgroundUrl = urlBackgroud || backgroundUrl;
@@ -1151,7 +1278,7 @@ router.post("/", async (req, res) => {
       });
       const imageBuffer = await renderImage({
         elementTree,
-        fonts,
+        languageType,
         width: EDITORIAL_LAYOUT_W,
         height: EDITORIAL_LAYOUT_H,
         transparent: false,
@@ -1271,7 +1398,7 @@ router.post("/", async (req, res) => {
     });
     const imageBuffer = await renderImage({
       elementTree,
-      fonts,
+      languageType,
       width: canvasWidth,
       height: canvasHeight,
       transparent: isTransparent,
